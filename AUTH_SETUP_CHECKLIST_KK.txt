@@ -1,0 +1,15 @@
+LIVING FACADE AI — іске қосу реті
+[ ] Supabase жобасын жасау
+[ ] Project URL және publishable/anon key алу
+[ ] supabase-config.js файлын толтыру
+[ ] supabase_schema.sql кодын Supabase SQL Editor-де орындау
+[ ] Supabase Auth Email provider баптау
+[ ] Телефон керек болса SMS provider баптау
+[ ] Render Environment: OPENAI_API_KEY
+[ ] Render Environment: OPENAI_MODEL
+[ ] Render Environment: SUPABASE_URL
+[ ] Render Environment: SUPABASE_ANON_KEY
+[ ] GitHub main тармағына жаңа файлдарды commit ету
+[ ] Render Deploy аяқталуын күту
+[ ] /api/health: ai_configured=true және auth_configured=true
+[ ] Тіркелу, кіру, жоба сақтау, шығу/қайта кіру тесті
