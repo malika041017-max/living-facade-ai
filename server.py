@@ -9,6 +9,11 @@ from collections import defaultdict, deque
 import json
 import os
 import time
+import secrets
+import hashlib
+import hmac
+import threading
+import re
 
 ROOT = Path(__file__).resolve().parent
 MAX_BODY = 24_000
@@ -35,6 +40,119 @@ def _rate_limited(ip):
         return True
     bucket.append(now)
     return False
+
+
+# Telegram phone verification. Pending challenges are short-lived and held only in memory.
+_TELEGRAM_PENDING = {}
+_TELEGRAM_LOCK = threading.Lock()
+_TELEGRAM_OFFSET = 0
+_TELEGRAM_THREAD_STARTED = False
+_TELEGRAM_TTL = 600
+_TELEGRAM_BOT_USERNAME = os.environ.get("TELEGRAM_BOT_USERNAME", "LivingFacadeAI_bot").lstrip("@")
+
+
+def _telegram_token():
+    return os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+
+
+def _telegram_api(method, payload=None, timeout=35):
+    token = _telegram_token()
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN Render Environment бөлімінде орнатылмаған.")
+    req = Request(
+        f"https://api.telegram.org/bot{token}/{method}",
+        data=json.dumps(payload or {}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST"
+    )
+    with urlopen(req, timeout=timeout) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    if not result.get("ok"):
+        raise RuntimeError("Telegram API сұрауы орындалмады.")
+    return result.get("result")
+
+
+def _normalize_phone(value):
+    return "+" + "".join(ch for ch in str(value or "") if ch.isdigit())
+
+
+def _telegram_send(chat_id, text, keyboard=None):
+    payload = {"chat_id": chat_id, "text": text}
+    if keyboard:
+        payload["reply_markup"] = keyboard
+    return _telegram_api("sendMessage", payload, timeout=15)
+
+
+def _telegram_poll_loop():
+    global _TELEGRAM_OFFSET
+    while True:
+        try:
+            updates = _telegram_api("getUpdates", {
+                "offset": _TELEGRAM_OFFSET,
+                "timeout": 25,
+                "allowed_updates": ["message"]
+            }, timeout=35) or []
+            for update in updates:
+                _TELEGRAM_OFFSET = max(_TELEGRAM_OFFSET, int(update.get("update_id", 0)) + 1)
+                message = update.get("message") or {}
+                chat_id = (message.get("chat") or {}).get("id")
+                text = (message.get("text") or "").strip()
+                contact = message.get("contact")
+                if not chat_id:
+                    continue
+                if text.startswith("/start"):
+                    parts = text.split(maxsplit=1)
+                    start_key = parts[1].strip() if len(parts) > 1 else ""
+                    with _TELEGRAM_LOCK:
+                        item = _TELEGRAM_PENDING.get(start_key)
+                        if item and item["expires"] > time.time():
+                            item["chat_id"] = chat_id
+                            item["telegram_user_id"] = (message.get("from") or {}).get("id")
+                    if item and item["expires"] > time.time():
+                        _telegram_send(chat_id,
+                            "LIVING FACADE AI: телефон нөміріңізді растау үшін төмендегі батырманы басыңыз. Нөмір сайтта енгізген нөмірмен бірдей болуы керек.",
+                            {"keyboard": [[{"text": "Телефон нөмірімді бөлісу", "request_contact": True}]], "resize_keyboard": True, "one_time_keyboard": True})
+                    else:
+                        _telegram_send(chat_id, "Сайттағы растау сұрауы табылмады немесе уақыты аяқталды. Сайттан қайта бастаңыз.")
+                elif contact:
+                    phone = _normalize_phone(contact.get("phone_number"))
+                    owner_id = contact.get("user_id")
+                    sender_id = (message.get("from") or {}).get("id")
+                    if owner_id and sender_id and owner_id != sender_id:
+                        _telegram_send(chat_id, "Өтінеміз, өз телефоныңызды бөлісіңіз.")
+                        continue
+                    with _TELEGRAM_LOCK:
+                        matches = [(key, val) for key, val in _TELEGRAM_PENDING.items()
+                                   if val.get("chat_id") == chat_id and val["expires"] > time.time()]
+                        key, item = matches[-1] if matches else (None, None)
+                        if item and phone == item["phone"]:
+                            code = f"{secrets.randbelow(1000000):06d}"
+                            item["code_hash"] = hashlib.sha256(code.encode()).hexdigest()
+                            item["code_sent"] = True
+                            item["verified"] = False
+                    if not item:
+                        _telegram_send(chat_id, "Белсенді растау сұрауы жоқ. Сайттан қайта бастаңыз.")
+                    elif phone != item["phone"]:
+                        _telegram_send(chat_id, "Бұл нөмір сайтта енгізілген нөмірмен сәйкес емес. Сайттағы нөмірді тексеріңіз.")
+                    else:
+                        _telegram_send(chat_id, f"LIVING FACADE AI растау коды: {code}\nКод 10 минут жарамды.", {"remove_keyboard": True})
+                elif text == "/cancel":
+                    _telegram_send(chat_id, "Растау тоқтатылды.", {"remove_keyboard": True})
+                else:
+                    _telegram_send(chat_id, "Сайттағы тіркелуді жалғастыру үшін сайттан Telegram сілтемесін ашыңыз.")
+        except Exception as exc:
+            # Do not print bot token or request URLs; retry after a short pause.
+            print(f"Telegram polling error: {type(exc).__name__}")
+            time.sleep(5)
+
+
+def _start_telegram_thread():
+    global _TELEGRAM_THREAD_STARTED
+    if _TELEGRAM_THREAD_STARTED or not _telegram_token():
+        return
+    thread = threading.Thread(target=_telegram_poll_loop, name="telegram-polling", daemon=True)
+    thread.start()
+    _TELEGRAM_THREAD_STARTED = True
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -88,6 +206,10 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/telegram/start":
+            return self._telegram_start()
+        if parsed.path == "/api/telegram/verify":
+            return self._telegram_verify()
         if parsed.path != "/api/ai/recommendation":
             return self.send_json(404, {"error": "API endpoint табылмады."})
 
@@ -206,8 +328,125 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(502, {"error": f"OpenAI API қатесі ({status_code}). Render Logs бөлімін тексеріңіз."})
             return self.send_json(502, {"error": "AI серверіне қосылу сәтсіз аяқталды. Render Logs бөлімін тексеріңіз."})
 
+    def _read_json_body(self, max_size=5000):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0 or length > max_size:
+            raise ValueError("Сұрау көлемі дұрыс емес.")
+        data = json.loads(self.rfile.read(length).decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON форматы дұрыс емес.")
+        return data
+
+    def _telegram_start(self):
+        try:
+            data = self._read_json_body(3000)
+            phone = _normalize_phone(data.get("phone"))
+            if not re.fullmatch(r"\+[1-9]\d{7,14}", phone):
+                return self.send_json(400, {"error": "Телефон нөмірін +77001234567 форматында енгізіңіз."})
+            if not _telegram_token():
+                return self.send_json(503, {"error": "Telegram боты Render-де бапталмаған."})
+            if not os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip():
+                return self.send_json(503, {"error": "Render Environment бөліміне SUPABASE_SERVICE_ROLE_KEY қосу қажет."})
+            _start_telegram_thread()
+            request_id = secrets.token_urlsafe(24)
+            with _TELEGRAM_LOCK:
+                now = time.time()
+                for key in list(_TELEGRAM_PENDING):
+                    if _TELEGRAM_PENDING[key]["expires"] <= now:
+                        _TELEGRAM_PENDING.pop(key, None)
+                _TELEGRAM_PENDING[request_id] = {
+                    "phone": phone,
+                    "expires": now + _TELEGRAM_TTL,
+                    "chat_id": None,
+                    "code_hash": None,
+                    "code_sent": False,
+                    "verified": False,
+                    "attempts": 0
+                }
+            return self.send_json(200, {
+                "request_id": request_id,
+                "telegram_url": f"https://t.me/{_TELEGRAM_BOT_USERNAME}?start={request_id}",
+                "expires_in": _TELEGRAM_TTL
+            })
+        except ValueError as exc:
+            return self.send_json(400, {"error": str(exc)})
+        except Exception:
+            return self.send_json(500, {"error": "Telegram растауын бастау мүмкін болмады."})
+
+    def _telegram_verify(self):
+        try:
+            data = self._read_json_body(5000)
+            request_id = _safe_text(data.get("request_id"), 100)
+            code = _safe_text(data.get("code"), 8)
+            password = str(data.get("password") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", request_id):
+                return self.send_json(400, {"error": "Растау сұрауы жарамсыз."})
+            if not re.fullmatch(r"\d{6}", code):
+                return self.send_json(400, {"error": "6 таңбалы кодты енгізіңіз."})
+            if len(password) < 8 or len(password) > 72:
+                return self.send_json(400, {"error": "Құпиясөз 8–72 таңба болуы керек."})
+            with _TELEGRAM_LOCK:
+                item = _TELEGRAM_PENDING.get(request_id)
+                if not item or item["expires"] <= time.time():
+                    _TELEGRAM_PENDING.pop(request_id, None)
+                    return self.send_json(400, {"error": "Кодтың уақыты аяқталды. Қайта бастаңыз."})
+                if not item.get("code_sent") or not item.get("code_hash"):
+                    return self.send_json(409, {"error": "Алдымен Telegram-да телефон нөміріңізді бөлісіңіз."})
+                item["attempts"] += 1
+                if item["attempts"] > 5:
+                    _TELEGRAM_PENDING.pop(request_id, None)
+                    return self.send_json(429, {"error": "Қате код енгізу шегі аяқталды. Қайта бастаңыз."})
+                submitted = hashlib.sha256(code.encode()).hexdigest()
+                if not hmac.compare_digest(submitted, item["code_hash"]):
+                    return self.send_json(400, {"error": "Растау коды қате."})
+                phone = item["phone"]
+                _TELEGRAM_PENDING.pop(request_id, None)
+
+            supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+            service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+            if not supabase_url or not service_key:
+                return self.send_json(503, {"error": "Supabase серверлік кілті бапталмаған."})
+            payload = json.dumps({
+                "phone": phone,
+                "password": password,
+                "phone_confirm": True,
+                "user_metadata": {"phone_verified_via": "telegram"}
+            }).encode("utf-8")
+            req = Request(
+                supabase_url + "/auth/v1/admin/users",
+                data=payload,
+                headers={"apikey": service_key, "Authorization": "Bearer " + service_key,
+                         "Content-Type": "application/json"},
+                method="POST"
+            )
+            try:
+                with urlopen(req, timeout=20) as response:
+                    user_data = json.loads(response.read().decode("utf-8"))
+            except HTTPError as exc:
+                body = exc.read().decode("utf-8", "replace")
+                if exc.code == 422 or "already" in body.lower() or "registered" in body.lower():
+                    return self.send_json(409, {"error": "Бұл телефон нөмірімен аккаунт бар. Кіру бөлімін пайдаланыңыз."})
+                print(f"Supabase admin create user failed: HTTP {exc.code}")
+                return self.send_json(502, {"error": "Supabase аккаунтын құру сәтсіз аяқталды."})
+            return self.send_json(200, {"ok": True, "phone": phone})
+        except ValueError as exc:
+            return self.send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            print(f"Telegram verification failed: {type(exc).__name__}")
+            return self.send_json(500, {"error": "Растау кезінде сервер қатесі болды."})
+
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/telegram/status":
+            request_id = _safe_text(parse_qs(parsed.query).get("request_id", [""])[0], 100)
+            with _TELEGRAM_LOCK:
+                item = _TELEGRAM_PENDING.get(request_id)
+                if not item or item["expires"] <= time.time():
+                    _TELEGRAM_PENDING.pop(request_id, None)
+                    return self.send_json(200, {"status": "expired"})
+                status = "code_sent" if item.get("code_sent") else ("linked" if item.get("chat_id") else "waiting")
+            return self.send_json(200, {"status": status})
+
         if parsed.path == "/api/health":
             return self.send_json(200, {
                 "ok": True,
@@ -215,6 +454,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "blender": "OBJ export workflow",
                 "ai_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
                 "auth_configured": bool(os.environ.get("SUPABASE_URL", "").strip() and os.environ.get("SUPABASE_ANON_KEY", "").strip()),
+                "telegram_configured": bool(_telegram_token() and os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()),
                 "ai_model": AI_MODEL
             })
 
@@ -276,6 +516,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    _start_telegram_thread()
     port = int(os.environ.get("PORT", "8000"))
     print(f"LIVING FACADE AI listening on 0.0.0.0:{port}")
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
