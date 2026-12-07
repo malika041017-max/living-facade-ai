@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LIVING FACADE AI — Render-ready web server and OpenAI integration."""
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 from pathlib import Path
@@ -45,11 +45,11 @@ def _rate_limited(ip):
 
 # Telegram phone verification. Pending challenges are short-lived and held only in memory.
 _TELEGRAM_PENDING = {}
-_STARTED_AT = time.time()
-_TELEGRAM_LAST_ERROR = ""
 _TELEGRAM_LOCK = threading.Lock()
 _TELEGRAM_OFFSET = 0
 _TELEGRAM_THREAD_STARTED = False
+_TELEGRAM_LAST_ERROR = ""
+_START_TIME = time.time()
 _TELEGRAM_TTL = 600
 _TELEGRAM_BOT_USERNAME = os.environ.get("TELEGRAM_BOT_USERNAME", "LivingFacadeAI_bot").lstrip("@")
 
@@ -87,7 +87,7 @@ def _telegram_send(chat_id, text, keyboard=None):
 
 
 def _telegram_poll_loop():
-    global _TELEGRAM_OFFSET
+    global _TELEGRAM_OFFSET, _TELEGRAM_LAST_ERROR
     while True:
         try:
             updates = _telegram_api("getUpdates", {
@@ -95,6 +95,7 @@ def _telegram_poll_loop():
                 "timeout": 25,
                 "allowed_updates": ["message"]
             }, timeout=35) or []
+            _TELEGRAM_LAST_ERROR = ""
             for update in updates:
                 _TELEGRAM_OFFSET = max(_TELEGRAM_OFFSET, int(update.get("update_id", 0)) + 1)
                 message = update.get("message") or {}
@@ -147,12 +148,8 @@ def _telegram_poll_loop():
                     _telegram_send(chat_id, "Сайттағы тіркелуді жалғастыру үшін сайттан Telegram сілтемесін ашыңыз.")
         except Exception as exc:
             # Do not print bot token or request URLs; retry after a short pause.
-            global _TELEGRAM_LAST_ERROR
-            code = getattr(exc, "code", None)
-            _TELEGRAM_LAST_ERROR = f"{type(exc).__name__}" + (f" HTTP {code}" if code else "")
+            _TELEGRAM_LAST_ERROR = type(exc).__name__
             print(f"Telegram polling error: {_TELEGRAM_LAST_ERROR}")
-            if code == 409:
-                print("Telegram 409: бір токенмен басқа бағдарлама да getUpdates жасап жатыр (Colab/компьютер/екінші Render).")
             time.sleep(5)
 
 
@@ -214,6 +211,24 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception:
             return None, "Кіру сессиясы расталмады немесе мерзімі аяқталды."
 
+    def _phone_is_verified(self, user_id):
+        """Return True only when the server-side verification table has a row for this user."""
+        supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+        service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        if not supabase_url or not service_key:
+            return False
+        request = Request(
+            f"{supabase_url}/rest/v1/user_phone_verifications?user_id=eq.{user_id}&select=user_id",
+            headers={"apikey": service_key, "Authorization": "Bearer " + service_key},
+            method="GET"
+        )
+        try:
+            with urlopen(request, timeout=12) as response:
+                rows = json.loads(response.read().decode("utf-8"))
+            return isinstance(rows, list) and any(row.get("user_id") == user_id for row in rows)
+        except Exception:
+            return False
+
     def do_POST(self):
         parsed = urlparse(self.path)
         if parsed.path == "/api/telegram/start":
@@ -227,6 +242,8 @@ class Handler(SimpleHTTPRequestHandler):
         user, auth_error = self._authenticated_user()
         if auth_error:
             return self.send_json(401, {"error": auth_error})
+        if not self._phone_is_verified(user["id"]):
+            return self.send_json(403, {"error": "AI мүмкіндігін пайдалану үшін алдымен email және телефон нөмірін растаңыз."})
 
         api_key = os.environ.get("OPENAI_API_KEY", "").strip()
         if not api_key:
@@ -385,17 +402,37 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _telegram_start(self):
         try:
+            # The email OTP session identifies the one account to which this phone is linked.
+            user, auth_error = self._authenticated_user()
+            if auth_error:
+                return self.send_json(401, {"error": "Алдымен email-ге келген кодпен аккаунтқа кіріңіз."})
             data = self._read_json_body(3000)
             phone = _normalize_phone(data.get("phone"))
-            mode = _safe_text(data.get("mode"), 10) or "signup"
-            if mode not in ("signup", "signin"):
-                return self.send_json(400, {"error": "Кіру режимі дұрыс емес."})
             if not re.fullmatch(r"\+[1-9]\d{7,14}", phone):
                 return self.send_json(400, {"error": "Телефон нөмірін +77001234567 форматында енгізіңіз."})
             if not _telegram_token():
                 return self.send_json(503, {"error": "Telegram боты Render-де бапталмаған."})
             if not os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip():
-                return self.send_json(503, {"error": "Render Environment бөліміне SUPABASE_SERVICE_ROLE_KEY қосу қажет."})
+                return self.send_json(503, {"error": "Supabase серверлік кілті Render-де бапталмаған."})
+
+            # A phone number may belong to only one email account.
+            supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+            service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+            encoded_phone = quote(phone, safe="")
+            check = Request(
+                f"{supabase_url}/rest/v1/user_phone_verifications?phone=eq.{encoded_phone}&select=user_id",
+                headers={"apikey": service_key, "Authorization": "Bearer " + service_key},
+                method="GET"
+            )
+            try:
+                with urlopen(check, timeout=12) as response:
+                    linked = json.loads(response.read().decode("utf-8"))
+                if any(row.get("user_id") != user["id"] for row in (linked or [])):
+                    return self.send_json(409, {"error": "Бұл телефон басқа email аккаунтына байланыстырылған."})
+            except HTTPError as exc:
+                if exc.code != 404:
+                    raise
+
             _start_telegram_thread()
             request_id = secrets.token_urlsafe(24)
             with _TELEGRAM_LOCK:
@@ -405,12 +442,13 @@ class Handler(SimpleHTTPRequestHandler):
                         _TELEGRAM_PENDING.pop(key, None)
                 _TELEGRAM_PENDING[request_id] = {
                     "phone": phone,
-                    "mode": mode,
+                    "user_id": user["id"],
+                    "email": user.get("email", ""),
                     "expires": now + _TELEGRAM_TTL,
                     "chat_id": None,
+                    "telegram_user_id": None,
                     "code_hash": None,
                     "code_sent": False,
-                    "verified": False,
                     "attempts": 0
                 }
             return self.send_json(200, {
@@ -420,37 +458,34 @@ class Handler(SimpleHTTPRequestHandler):
             })
         except ValueError as exc:
             return self.send_json(400, {"error": str(exc)})
-        except Exception:
+        except HTTPError as exc:
+            print(f"Phone link lookup failed: HTTP {exc.code}")
+            return self.send_json(502, {"error": "Телефон байланысын тексеру кезінде Supabase қатесі шықты."})
+        except Exception as exc:
+            print(f"Telegram start failed: {type(exc).__name__}")
             return self.send_json(500, {"error": "Telegram растауын бастау мүмкін болмады."})
 
     def _telegram_verify(self):
         try:
+            user, auth_error = self._authenticated_user()
+            if auth_error:
+                return self.send_json(401, {"error": "Email аккаунтының сессиясы аяқталған. Қайта кіріңіз."})
             data = self._read_json_body(5000)
             request_id = _safe_text(data.get("request_id"), 100)
             code = _safe_text(data.get("code"), 8)
-            password = str(data.get("password") or "")
             if not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", request_id):
                 return self.send_json(400, {"error": "Растау сұрауы жарамсыз."})
             if not re.fullmatch(r"\d{6}", code):
                 return self.send_json(400, {"error": "6 таңбалы кодты енгізіңіз."})
-            if len(password) < 8 or len(password) > 72:
-                return self.send_json(400, {"error": "Құпиясөз 8–72 таңба болуы керек."})
             with _TELEGRAM_LOCK:
                 item = _TELEGRAM_PENDING.get(request_id)
                 if not item or item["expires"] <= time.time():
                     _TELEGRAM_PENDING.pop(request_id, None)
-                    print(f"Telegram verify: сұрау жоқ немесе мерзімі өтті. pending={len(_TELEGRAM_PENDING)}, uptime={int(time.time() - _STARTED_AT)}s")
                     return self.send_json(400, {"error": "Кодтың уақыты аяқталды. Қайта бастаңыз."})
+                if item.get("user_id") != user["id"]:
+                    return self.send_json(403, {"error": "Бұл Telegram сұрауы басқа аккаунтқа тиесілі."})
                 if not item.get("code_sent") or not item.get("code_hash"):
-                    return self.send_json(409, {"error": "Алдымен Telegram-да телефон нөміріңізді бөлісіңіз."})
-                if item.get("done"):
-                    if hmac.compare_digest(hashlib.sha256(code.encode()).hexdigest(), item["code_hash"]):
-                        return self.send_json(200, {
-                            "ok": True, "phone": item["phone"], "repeat": True,
-                            "login_email": item["phone"].lstrip("+") + "@phone.livingfacade.invalid",
-                            "mode": item.get("mode", "signup")
-                        })
-                    return self.send_json(400, {"error": "Растау коды қате."})
+                    return self.send_json(409, {"error": "Алдымен Telegram-да өз телефон нөміріңізді бөлісіңіз."})
                 item["attempts"] += 1
                 if item["attempts"] > 5:
                     _TELEGRAM_PENDING.pop(request_id, None)
@@ -459,75 +494,50 @@ class Handler(SimpleHTTPRequestHandler):
                 if not hmac.compare_digest(submitted, item["code_hash"]):
                     return self.send_json(400, {"error": "Растау коды қате."})
                 phone = item["phone"]
+                telegram_user_id = item.get("telegram_user_id")
 
             supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
             service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
             if not supabase_url or not service_key:
                 return self.send_json(503, {"error": "Supabase серверлік кілті бапталмаған."})
-
-            # Phone accounts use a private alias email inside Supabase Auth.
-            # Telegram verification is required on every phone login.
-            login_email = phone.lstrip("+") + "@phone.livingfacade.invalid"
-            headers = {
-                "apikey": service_key,
-                "Content-Type": "application/json"
-            }
-            # Legacy service_role keys are JWTs and may go in Authorization.
-            # New sb_secret_ keys are not JWTs: sending them as Bearer gives "Invalid API key/JWT".
-            if service_key.count(".") == 2:
-                headers["Authorization"] = "Bearer " + service_key
+            payload = json.dumps({
+                "user_id": user["id"],
+                "phone": phone,
+                "verified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "telegram_user_id": str(telegram_user_id or "")
+            }).encode("utf-8")
+            req = Request(
+                supabase_url + "/rest/v1/user_phone_verifications?on_conflict=user_id",
+                data=payload,
+                headers={
+                    "apikey": service_key,
+                    "Authorization": "Bearer " + service_key,
+                    "Content-Type": "application/json",
+                    "Prefer": "resolution=merge-duplicates,return=representation"
+                },
+                method="POST"
+            )
             try:
-                existing_user = None
-                for page in range(1, 11):
-                    list_req = Request(
-                        f"{supabase_url}/auth/v1/admin/users?page={page}&per_page=1000",
-                        headers=headers, method="GET"
-                    )
-                    with urlopen(list_req, timeout=20) as response:
-                        listing = json.loads(response.read().decode("utf-8"))
-                    users = listing.get("users", []) if isinstance(listing, dict) else []
-                    existing_user = next((u for u in users if u.get("email") == login_email), None)
-                    if existing_user or len(users) < 1000:
-                        break
-
-                mode = item.get("mode", "signup")
-                if mode == "signin":
-                    if not existing_user:
-                        return self.send_json(404, {"error": "Бұл телефонмен аккаунт табылмады. Алдымен тіркеліңіз."})
-                else:
-                    if existing_user:
-                        return self.send_json(409, {"error": "Бұл телефон нөмірімен аккаунт бұрын тіркелген. Кіру бөлімін таңдаңыз."})
-                    payload = json.dumps({
-                        "email": login_email,
-                        "email_confirm": True,
-                        "password": password,
-                        "user_metadata": {"phone": phone, "phone_verified_via": "telegram", "phone_login_alias": True},
-                        "app_metadata": {"provider": "email", "providers": ["email"], "phone_verified_via": "telegram"}
-                    }).encode("utf-8")
-                    req = Request(supabase_url + "/auth/v1/admin/users", data=payload, headers=headers, method="POST")
-                    with urlopen(req, timeout=20) as response:
-                        json.loads(response.read().decode("utf-8"))
+                with urlopen(req, timeout=20) as response:
+                    saved = json.loads(response.read().decode("utf-8") or "[]")
             except HTTPError as exc:
-                body = exc.read().decode("utf-8", "replace")
-                print(f"Supabase admin phone operation failed: HTTP {exc.code}: {body[:200]}")
-                if "already" in body.lower() or "registered" in body.lower() or "duplicate" in body.lower():
-                    return self.send_json(409, {"error": "Бұл телефон нөміріне аккаунт бұрын тіркелген."})
-                return self.send_json(502, {"error": "Supabase аккаунтын құру/тексеру сәтсіз аяқталды."})
-            except Exception as exc:
-                print(f"Supabase admin phone operation failed: {type(exc).__name__}")
-                return self.send_json(502, {"error": "Supabase аккаунтын тексеру сәтсіз аяқталды."})
-
+                body = exc.read().decode("utf-8", "replace").lower()
+                print(f"Phone verification save failed: HTTP {exc.code}")
+                if exc.code == 409 or "duplicate" in body or "unique" in body:
+                    return self.send_json(409, {"error": "Бұл телефон басқа аккаунтқа байланыстырылған. Басқа нөмірді пайдаланыңыз."})
+                return self.send_json(502, {"error": "Телефон растауын Supabase базасына сақтау мүмкін болмады. SQL схемасын тексеріңіз."})
+            if not isinstance(saved, list) or not saved:
+                # Some PostgREST configurations return an empty body; verify by reading the row.
+                if not self._phone_is_verified(user["id"]):
+                    return self.send_json(502, {"error": "Телефон растауы базаға жазылмады."})
             with _TELEGRAM_LOCK:
-                done_item = _TELEGRAM_PENDING.get(request_id)
-                if done_item:
-                    done_item["done"] = True
-                    done_item["expires"] = time.time() + 300
-            return self.send_json(200, {"ok": True, "phone": phone, "login_email": login_email, "mode": mode})
+                _TELEGRAM_PENDING.pop(request_id, None)
+            return self.send_json(200, {"ok": True, "phone": phone, "email": user.get("email", "")})
         except ValueError as exc:
             return self.send_json(400, {"error": str(exc)})
         except Exception as exc:
             print(f"Telegram verification failed: {type(exc).__name__}")
-            return self.send_json(500, {"error": "Растау кезінде сервер қатесі болды."})
+            return self.send_json(500, {"error": "Телефонды растау кезінде сервер қатесі болды."})
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -542,16 +552,18 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(200, {"status": status})
 
         if parsed.path == "/api/health":
+            anon_key = os.environ.get("SUPABASE_ANON_KEY", "").strip()
+            service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
             return self.send_json(200, {
                 "ok": True,
                 "weather": "Open-Meteo Archive API",
                 "blender": "OBJ export workflow",
                 "ai_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
-                "auth_configured": bool(os.environ.get("SUPABASE_URL", "").strip() and os.environ.get("SUPABASE_ANON_KEY", "").strip()),
-                "telegram_configured": bool(_telegram_token() and os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()),
-                "uptime_seconds": int(time.time() - _STARTED_AT),
-                "service_key_type": (lambda k: "missing" if not k else ("sb_secret" if k.startswith("sb_secret_") else ("legacy_jwt" if k.count(".") == 2 else ("WRONG_publishable" if k.startswith("sb_publishable_") else "unknown"))))(os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()),
-                "anon_key_type": (lambda k: "missing" if not k else ("sb_publishable" if k.startswith("sb_publishable_") else ("legacy_jwt" if k.count(".") == 2 else ("WRONG_secret" if k.startswith("sb_secret_") else "unknown"))))(os.environ.get("SUPABASE_ANON_KEY", "").strip()),
+                "auth_configured": bool(os.environ.get("SUPABASE_URL", "").strip() and anon_key),
+                "telegram_configured": bool(_telegram_token() and service_key),
+                "uptime_seconds": int(time.time() - _START_TIME),
+                "service_key_type": "sb_secret" if service_key.startswith("sb_secret_") else ("legacy_service_role" if service_key else "missing"),
+                "anon_key_type": "sb_publishable" if anon_key.startswith("sb_publishable_") else ("legacy_anon" if anon_key else "missing"),
                 "telegram_pending": len(_TELEGRAM_PENDING),
                 "telegram_polling_started": _TELEGRAM_THREAD_STARTED,
                 "telegram_last_error": _TELEGRAM_LAST_ERROR,

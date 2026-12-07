@@ -273,15 +273,14 @@ header .account-trigger:hover{background:#edf5ed}
     <h2 id="authTitle">Жеке кабинетке кіру</h2>
     <p class="auth-subtitle">Жобаларыңызды сақтап, кез келген уақытта жалғастырыңыз.</p>
     <div class="auth-tabs"><button type="button" id="authSignInTab" class="active">Кіру</button><button type="button" id="authSignUpTab">Тіркелу</button></div>
-    <div class="auth-field"><label for="authMethod">Кіру тәсілі</label><select id="authMethod"><option value="email">Электрондық пошта</option><option value="phone">Телефон нөмірі</option></select></div>
-    <div class="auth-field"><label id="authIdentifierLabel" for="authIdentifier">Электрондық пошта</label><input id="authIdentifier" type="email" autocomplete="username" placeholder="name@example.com"></div>
-    <div class="auth-field" id="authPasswordWrap"><label for="authPassword">Құпиясөз</label><input id="authPassword" type="password" minlength="8" autocomplete="current-password" placeholder="Кемінде 8 таңба"></div>
-    <div class="auth-field" id="authOtpWrap" hidden><label for="authOtp">Растау коды</label><input id="authOtp" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Кодты енгізіңіз"></div>
+    <div class="auth-field"><label for="authIdentifier">Электрондық пошта</label><input id="authIdentifier" type="email" autocomplete="email" placeholder="name@example.com" required></div>
+    <div class="auth-field" id="authOtpWrap" hidden><label id="authOtpLabel" for="authOtp">Email-ге келген 6 таңбалы код</label><input id="authOtp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 таңбалы код"></div>
+    <div class="auth-field" id="authPhoneWrap" hidden><label for="authPhone">Телефон нөмірі (ел кодымен)</label><input id="authPhone" type="tel" autocomplete="tel" placeholder="+77001234567"></div>
     <p id="telegramStartWrap" hidden style="margin:12px 0"><a id="telegramStartLink" href="#" target="_blank" rel="noopener" style="color:#315d49;font-weight:800">Telegram-ботты ашу</a></p>
-    <button class="auth-submit" id="authSubmitBtn" type="button">Аккаунтқа кіру</button>
+    <button class="auth-submit" id="authSubmitBtn" type="button">Email-ге код жіберу</button>
     <button class="auth-submit" id="authVerifyOtpBtn" type="button" hidden>Кодты растау</button>
-    <div class="auth-message" id="authMessage" aria-live="polite">Құпиясөзіңізді басқа адамдармен бөліспеңіз.</div>
-    <p class="auth-help">Email арқылы тіркелу поштаға келген 6 таңбалы кодпен расталады. Телефон арқылы тіркелу және кіру Telegram ботындағы 6 таңбалы кодпен расталады. Екі тәсілде де құпиясөз қажет.</p>
+    <div class="auth-message" id="authMessage" aria-live="polite">Алдымен email енгізіңіз. Поштаға 6 таңбалы код келеді.</div>
+    <p class="auth-help">Кіру реті: email-ге 6 таңбалы код → Telegram ботында телефон нөмірін растау → жеке кабинет. Құпиясөз қажет емес.</p>
   </div>
 </div>
 
@@ -595,15 +594,32 @@ function navigateTo(sectionId) {
       }
       return;
     }
-    window.lfaSupabase.auth.getSession().then(({data:{session}}) => {
+    window.lfaSupabase.auth.getSession().then(async ({data:{session}}) => {
       if (!session) {
         openAuthDialog();
-        showAuthMessage('3D студияны пайдалану үшін алдымен кіріңіз немесе тіркеліңіз.');
+        showAuthMessage('3D студияны пайдалану үшін алдымен email арқылы кіріңіз.');
+        return;
+      }
+      let verifiedPhone = null;
+      try { verifiedPhone = await getVerifiedPhone(session.user.id); }
+      catch (error) { console.warn('Phone verification lookup failed:', error.message); }
+      if (!verifiedPhone) {
+        openAuthDialog();
+        authMode = 'signin';
+        authIdentifier.value = session.user.email || '';
+        authIdentifier.disabled = true;
+        authStage = 'phone';
+        authPhoneWrap.hidden = false;
+        authSubmitBtn.hidden = false;
+        authSubmitBtn.textContent = 'Telegram арқылы телефонды растау';
+        authOtpWrap.hidden = true;
+        authVerifyOtpBtn.hidden = true;
+        showAuthMessage('3D студияны ашу үшін email аккаунтыңызға Telegram арқылы телефон нөмірін байланыстырыңыз.');
         return;
       }
       section.scrollIntoView({ behavior: 'smooth', block: 'start' });
       if (history.replaceState) history.replaceState(null, '', '#' + sectionId);
-    }).catch(() => openAuthDialog());
+    }).catch((error) => { console.error(error); openAuthDialog(); });
     return;
   }
   section.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1051,7 +1067,7 @@ document.getElementById('exportObj').addEventListener('click',()=>{
 init();
 updateClimate();
 
-// ===== SUPABASE AUTH + PRIVATE PROJECT HISTORY =====
+// ===== SUPABASE EMAIL OTP + TELEGRAM PHONE LINK + PRIVATE PROJECT HISTORY =====
 const LFA_SUPABASE_URL = window.LFA_SUPABASE_URL || '';
 const LFA_SUPABASE_ANON_KEY = window.LFA_SUPABASE_ANON_KEY || '';
 window.lfaSupabase = (window.supabase && LFA_SUPABASE_URL.startsWith('https://') && LFA_SUPABASE_ANON_KEY && !LFA_SUPABASE_ANON_KEY.includes('PASTE_'))
@@ -1059,16 +1075,20 @@ window.lfaSupabase = (window.supabase && LFA_SUPABASE_URL.startsWith('https://')
   : null;
 
 let authMode = 'signin';
-let pendingPhone = '';
+let authStage = 'email';
 let pendingEmail = '';
+let pendingTelegramRequest = '';
+let telegramPollTimer = null;
 const authOverlay = document.getElementById('authOverlay');
 const authMessage = document.getElementById('authMessage');
-const authMethod = document.getElementById('authMethod');
 const authIdentifier = document.getElementById('authIdentifier');
-const authPassword = document.getElementById('authPassword');
 const authOtp = document.getElementById('authOtp');
 const authOtpWrap = document.getElementById('authOtpWrap');
+const authOtpLabel = document.getElementById('authOtpLabel');
+const authPhoneWrap = document.getElementById('authPhoneWrap');
+const authPhone = document.getElementById('authPhone');
 const authVerifyOtpBtn = document.getElementById('authVerifyOtpBtn');
+const authSubmitBtn = document.getElementById('authSubmitBtn');
 
 function showAuthMessage(message, isError=false) {
   authMessage.textContent = message;
@@ -1082,163 +1102,196 @@ function closeAuthDialog() {
   authOverlay.classList.remove('open');
   document.body.style.overflow = '';
 }
+function stopTelegramPolling() {
+  if (telegramPollTimer) clearInterval(telegramPollTimer);
+  telegramPollTimer = null;
+}
+function resetAuthFlow() {
+  authStage = 'email';
+  pendingEmail = '';
+  pendingTelegramRequest = '';
+  stopTelegramPolling();
+  authOtp.value = '';
+  authPhone.value = '';
+  authOtpWrap.hidden = true;
+  authPhoneWrap.hidden = true;
+  authVerifyOtpBtn.hidden = true;
+  authSubmitBtn.hidden = false;
+  document.getElementById('telegramStartWrap').hidden = true;
+  authSubmitBtn.textContent = 'Email-ге код жіберу';
+}
 function setAuthMode(mode) {
   authMode = mode;
   document.getElementById('authSignInTab').classList.toggle('active', mode === 'signin');
   document.getElementById('authSignUpTab').classList.toggle('active', mode === 'signup');
   document.getElementById('authTitle').textContent = mode === 'signin' ? 'Жеке кабинетке кіру' : 'Жаңа аккаунт ашу';
-  document.getElementById('authSubmitBtn').textContent = mode === 'signin' ? 'Аккаунтқа кіру' : 'Тіркелу';
-  authPassword.autocomplete = mode === 'signin' ? 'current-password' : 'new-password';
-  authOtpWrap.hidden = true;
-  authVerifyOtpBtn.hidden = true;
-  pendingPhone = ''; pendingEmail = ''; pendingTelegramRequest = ''; pendingTelegramPassword = ''; authOtp.value = '';
-  document.getElementById('telegramStartWrap').hidden = true;
-  if (telegramPollTimer) { clearInterval(telegramPollTimer); telegramPollTimer = null; }
-  showAuthMessage('Құпиясөзіңізді басқа адамдармен бөліспеңіз.');
+  resetAuthFlow();
+  showAuthMessage(mode === 'signin' ? 'Email енгізіңіз. Поштаңызға кіру коды келеді.' : 'Тіркелу үшін email енгізіңіз. Поштаңызға растау коды келеді.');
 }
-function updateAuthMethod() {
-  const phone = authMethod.value === 'phone';
-  authIdentifier.type = phone ? 'tel' : 'email';
-  authIdentifier.autocomplete = phone ? 'tel' : 'username';
-  authIdentifier.placeholder = phone ? '+77001234567' : 'name@example.com';
-  document.getElementById('authIdentifierLabel').textContent = phone ? 'Телефон нөмірі (ел кодымен)' : 'Электрондық пошта';
-}
-function getAuthIdentifier() {
-  const value = authIdentifier.value.trim();
-  if (authMethod.value === 'phone' && !/^\+[1-9]\d{7,14}$/.test(value)) {
-    throw new Error('Телефон нөмірін халықаралық форматта енгізіңіз. Мысалы: +77001234567');
-  }
-  if (authMethod.value === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
-    throw new Error('Электрондық пошта мекенжайын дұрыс енгізіңіз.');
-  }
+function getEmail() {
+  const value = authIdentifier.value.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new Error('Электрондық пошта мекенжайын дұрыс енгізіңіз.');
   return value;
 }
-function phoneToAuthEmail(phone) {
-  return phone.replace(/\D/g, '') + '@phone.livingfacade.invalid';
+async function getVerifiedPhone(userId) {
+  if (!window.lfaSupabase || !userId) return null;
+  const {data,error} = await window.lfaSupabase.from('user_phone_verifications')
+    .select('phone,verified_at').eq('user_id',userId).maybeSingle();
+  if (error) throw error;
+  return data || null;
 }
-let pendingTelegramRequest = '';
-let pendingTelegramPassword = '';
-let telegramPollTimer = null;
-
 async function handleAuthSubmit() {
   if (!window.lfaSupabase) {
-    showAuthMessage('Supabase баптауы жүктелмеді. supabase-config.js және Supabase JS скриптін тексеріңіз.', true);
+    showAuthMessage('Supabase баптауы жүктелмеді. supabase-config.js файлын тексеріңіз.', true);
     return;
   }
-  const button = document.getElementById('authSubmitBtn');
-  button.disabled = true;
+  authSubmitBtn.disabled = true;
   try {
-    const identifier = getAuthIdentifier();
-    const password = authPassword.value;
-    if (password.length < 8) throw new Error('Құпиясөз кемінде 8 таңбадан тұруы керек.');
-    if (authMethod.value === 'phone') {
+    if (authStage === 'email') {
+      const email = getEmail();
+      const {error} = await window.lfaSupabase.auth.signInWithOtp({
+        email,
+        options: {shouldCreateUser: authMode === 'signup'}
+      });
+      if (error) throw error;
+      pendingEmail = email;
+      authStage = 'email_otp';
+      authOtpWrap.hidden = false;
+      authOtpLabel.textContent = 'Email-ге келген 6 таңбалы код';
+      authVerifyOtpBtn.hidden = false;
+      authSubmitBtn.hidden = true;
+      showAuthMessage('Email-ге 6 таңбалы код жіберілді. Поштаңызды тексеріп, кодты енгізіңіз.');
+      return;
+    }
+    if (authStage === 'phone') {
+      const phone = '+' + authPhone.value.replace(/\D/g,'');
+      if (!/^\+[1-9]\d{7,14}$/.test(phone)) throw new Error('Телефонды халықаралық форматта енгізіңіз. Мысалы: +77001234567');
+      const {data:{session}} = await window.lfaSupabase.auth.getSession();
+      if (!session) throw new Error('Email сессиясы табылмады. Email кодын қайта растаңыз.');
       const response = await fetch('/api/telegram/start', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({phone: identifier, mode: authMode})
+        method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
+        body:JSON.stringify({phone})
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Telegram растауын бастау мүмкін болмады.');
       pendingTelegramRequest = result.request_id;
-      pendingTelegramPassword = password;
       document.getElementById('telegramStartLink').href = result.telegram_url;
       document.getElementById('telegramStartWrap').hidden = false;
-      authOtpWrap.hidden = true;
-      authVerifyOtpBtn.hidden = true;
-      showAuthMessage('Telegram батырмасын басып, ботқа /start жіберіңіз. Содан кейін телефон нөміріңізді ботқа бөлісіңіз.');
-      window.open(result.telegram_url, '_blank', 'noopener');
-      if (telegramPollTimer) clearInterval(telegramPollTimer);
-      telegramPollTimer = setInterval(pollTelegramStatus, 2500);
-      return;
-    }
-    const credentials = authMethod.value === 'phone' ? {email:phoneToAuthEmail(identifier),password} : {email:identifier,password};
-    if (authMode === 'signup') {
-      const {data,error} = await window.lfaSupabase.auth.signUp(credentials);
-      if (error) throw error;
-      if (data.session) {
-        showAuthMessage('Аккаунт құрылды!');
-        closeAuthDialog();
-        await updateAccountUI(data.user);
-      } else {
-        pendingEmail = identifier;
-        authOtpWrap.hidden = false;
-        authVerifyOtpBtn.hidden = false;
-        showAuthMessage('Поштаңызға 6 таңбалы код жіберілді. Кодты енгізіп растаңыз.');
-      }
-    } else {
-      const {data,error} = await window.lfaSupabase.auth.signInWithPassword(credentials);
-      if (error) throw error;
-      closeAuthDialog();
-      await updateAccountUI(data.user);
-      await refreshWorkspace();
+      authSubmitBtn.hidden = true;
+      showAuthMessage('Telegram ботын ашып, /start жіберіңіз. Содан кейін «Телефон нөмірімді бөлісу» батырмасын басыңыз.');
+      window.open(result.telegram_url,'_blank','noopener');
+      stopTelegramPolling();
+      telegramPollTimer = setInterval(pollTelegramStatus,2500);
     }
   } catch (error) {
-    showAuthMessage(error.message || 'Кіру кезінде қате шықты.', true);
+    showAuthMessage(error.message || 'Сұрауды орындау кезінде қате шықты.', true);
   } finally {
-    button.disabled = false;
+    authSubmitBtn.disabled = false;
   }
 }
-
-async function pollTelegramStatus() {
-  if (!pendingTelegramRequest) return;
-  try {
-    const response = await fetch('/api/telegram/status?request_id=' + encodeURIComponent(pendingTelegramRequest));
-    const result = await response.json();
-    if (result.status === 'code_sent') {
-      clearInterval(telegramPollTimer); telegramPollTimer = null;
-      authOtpWrap.hidden = false;
-      authVerifyOtpBtn.hidden = false;
-      document.getElementById('telegramStartWrap').hidden = true;
-      showAuthMessage('Telegram-ға код жіберілді. Кодты төменге енгізіңіз.');
-    } else if (result.status === 'expired') {
-      clearInterval(telegramPollTimer); telegramPollTimer = null;
-      pendingTelegramRequest = ''; pendingTelegramPassword = '';
-      showAuthMessage('Сұраудың уақыты аяқталды. Тіркелуді қайта бастаңыз.', true);
-    }
-  } catch (_) { /* transient network failure; next poll retries */ }
+async function finishAuthenticatedUser(user) {
+  let verifiedPhone = null;
+  try { verifiedPhone = await getVerifiedPhone(user.id); }
+  catch (error) {
+    showAuthMessage('Supabase SQL кестесі орнатылмаған немесе қолжетімсіз. supabase_schema.sql файлын Supabase SQL Editor ішінде орындаңыз.',true);
+    console.warn('Verified phone table lookup failed:',error.message);
+    return;
+  }
+  if (verifiedPhone) {
+    resetAuthFlow();
+    closeAuthDialog();
+    await updateAccountUI(user);
+    await refreshWorkspace();
+    showAuthMessage('Email және телефон нөмірі расталды. Жеке кабинет дайын.');
+    return;
+  }
+  authStage = 'phone';
+  authOtpWrap.hidden = true;
+  authVerifyOtpBtn.hidden = true;
+  authPhoneWrap.hidden = false;
+  authSubmitBtn.hidden = false;
+  authSubmitBtn.textContent = 'Telegram арқылы телефонды растау';
+  document.getElementById('telegramStartWrap').hidden = true;
+  await updateAccountUI(user);
+  showAuthMessage('Email расталды! Енді телефон нөміріңізді енгізіп, Telegram бот арқылы растаңыз.');
 }
-
-async function verifyPhoneOtp() {
+async function verifyCurrentOtp() {
+  authVerifyOtpBtn.disabled = true;
   try {
     const token = authOtp.value.trim();
-    if (!/^\d{6}$/.test(token)) throw new Error('6 таңбалы кодты енгізіңіз.');
-    if (pendingTelegramRequest) {
+    if (!/^\d{6}$/.test(token)) throw new Error('6 таңбалы кодты дұрыс енгізіңіз.');
+    if (authStage === 'email_otp') {
+      if (!pendingEmail) throw new Error('Алдымен email-ге код жіберіңіз.');
+      const {data,error} = await window.lfaSupabase.auth.verifyOtp({email:pendingEmail,token,type:'email'});
+      if (error) throw error;
+      if (!data.user) throw new Error('Email аккаунты расталмады. Кодты қайта тексеріңіз.');
+      authOtp.value = '';
+      pendingEmail = data.user.email || pendingEmail;
+      await finishAuthenticatedUser(data.user);
+      return;
+    }
+    if (authStage === 'telegram_otp') {
+      const {data:{session}} = await window.lfaSupabase.auth.getSession();
+      if (!session) throw new Error('Email сессиясы аяқталды. Қайта кіріңіз.');
       const response = await fetch('/api/telegram/verify', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({request_id: pendingTelegramRequest, code: token, password: pendingTelegramPassword})
+        method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
+        body:JSON.stringify({request_id:pendingTelegramRequest,code:token})
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Telegram кодын растау сәтсіз аяқталды.');
-      const {data,error} = await window.lfaSupabase.auth.signInWithPassword({email: result.login_email, password: pendingTelegramPassword});
-      if (error) throw error;
-      pendingTelegramRequest = ''; pendingTelegramPassword = ''; authOtp.value = '';
-      if (telegramPollTimer) clearInterval(telegramPollTimer);
-      telegramPollTimer = null;
-      closeAuthDialog();
-      await updateAccountUI(data.user);
-      await refreshWorkspace();
+      authOtp.value = '';
+      pendingTelegramRequest = '';
+      stopTelegramPolling();
+      await finishAuthenticatedUser(session.user);
       return;
     }
-    if (!window.lfaSupabase || !pendingEmail) throw new Error('Алдымен тіркеліп, растау кодын алыңыз.');
-    const {data,error} = await window.lfaSupabase.auth.verifyOtp({email:pendingEmail, token, type:'signup'});
-    if (error) throw error;
-    pendingEmail = ''; authOtp.value = '';
-    closeAuthDialog();
-    await updateAccountUI(data.user);
-    await refreshWorkspace();
+    throw new Error('Қазір растауға арналған код күтілмейді.');
   } catch (error) {
     showAuthMessage(error.message || 'Кодты растау сәтсіз аяқталды.', true);
+  } finally {
+    authVerifyOtpBtn.disabled = false;
   }
 }
+async function pollTelegramStatus() {
+  if (!pendingTelegramRequest) return;
+  try {
+    const response = await fetch('/api/telegram/status?request_id='+encodeURIComponent(pendingTelegramRequest),{cache:'no-store'});
+    const result = await response.json();
+    if (result.status === 'code_sent') {
+      stopTelegramPolling();
+      authStage = 'telegram_otp';
+      authOtpWrap.hidden = false;
+      authOtpLabel.textContent = 'Telegram-ға келген 6 таңбалы код';
+      authVerifyOtpBtn.hidden = false;
+      document.getElementById('telegramStartWrap').hidden = true;
+      showAuthMessage('Telegram бот телефон нөміріңізді растады. Бот жіберген 6 таңбалы кодты енгізіңіз.');
+    } else if (result.status === 'expired') {
+      stopTelegramPolling();
+      pendingTelegramRequest = '';
+      authSubmitBtn.hidden = false;
+      authSubmitBtn.textContent = 'Telegram арқылы қайта растау';
+      document.getElementById('telegramStartWrap').hidden = true;
+      showAuthMessage('Telegram растау уақыты аяқталды. Қайта бастаңыз.',true);
+    }
+  } catch (_) { /* temporary network error; next poll retries */ }
+}
+
 async function updateAccountUI(user) {
   const button = document.getElementById('accountOpenBtn');
   const workspace = document.getElementById('my-workspace');
   if (user) {
-    const label = (user.user_metadata && user.user_metadata.phone) || user.phone || user.email || 'Менің аккаунтым';
-    button.textContent = '● ' + label;
-    button.title = 'Аккаунттан шығу';
+    let verifiedPhone = null;
+    try { verifiedPhone = await getVerifiedPhone(user.id); }
+    catch (error) { console.warn('Phone verification lookup failed:',error.message); }
+    button.textContent = verifiedPhone ? '● ' + (verifiedPhone.phone || user.email || 'Менің аккаунтым') : 'Телефонды растау';
+    button.title = verifiedPhone ? 'Аккаунттан шығу' : 'Жеке кабинетке өту үшін телефонды растаңыз';
     button.dataset.signedIn = 'true';
-    workspace.hidden = false;
-    document.getElementById('workspaceWelcome').textContent = 'Қош келдіңіз! Жобаларыңыз тек осы аккаунтқа көрінеді.';
+    workspace.hidden = !verifiedPhone;
+    document.getElementById('workspaceWelcome').textContent = verifiedPhone
+      ? 'Қош келдіңіз! Email және телефон нөміріңіз расталды. Жобаларыңыз тек осы аккаунтқа көрінеді.'
+      : 'Жеке кабинетке кіру үшін телефон нөміріңізді Telegram арқылы растаңыз.';
   } else {
     button.textContent = 'Кіру / Тіркелу';
     button.title = 'Жеке кабинетке кіру';
@@ -1246,6 +1299,7 @@ async function updateAccountUI(user) {
     workspace.hidden = true;
   }
 }
+
 function collectProjectSnapshot() {
   const ids = ['city','kind','direction','width','height','element','material','count','depth','greenery','priority'];
   const fields = {};
@@ -1346,27 +1400,49 @@ async function refreshWorkspace() {
   }
 }
 async function handleAccountButton() {
-  if (!window.lfaSupabase) { openAuthDialog(); showAuthMessage('Алдымен Supabase жобасының URL және anon key мәндерін орнату қажет.',true); return; }
+  if (!window.lfaSupabase) { openAuthDialog(); showAuthMessage('Supabase жобасының URL және publishable key баптауын тексеріңіз.',true); return; }
   const {data:{session}} = await window.lfaSupabase.auth.getSession();
   if (session) {
+    let verifiedPhone = null;
+    try { verifiedPhone = await getVerifiedPhone(session.user.id); }
+    catch (error) { showAuthMessage('Supabase SQL схемасын тексеріңіз: '+error.message,true); openAuthDialog(); return; }
+    if (!verifiedPhone) {
+      openAuthDialog();
+      authMode = 'signin';
+      document.getElementById('authTitle').textContent = 'Телефон нөмірін растау';
+      authIdentifier.value = session.user.email || '';
+      authIdentifier.disabled = true;
+      authStage = 'phone';
+      authPhoneWrap.hidden = false;
+      authSubmitBtn.hidden = false;
+      authSubmitBtn.textContent = 'Telegram арқылы телефонды растау';
+      authOtpWrap.hidden = true;
+      authVerifyOtpBtn.hidden = true;
+      showAuthMessage('Email аккаунтыңыз ашық. Телефон нөміріңізді енгізіп Telegram арқылы растаңыз.');
+      return;
+    }
     if (confirm('Аккаунттан шығасыз ба? Сақталған жобаларыңыз базаңызда қалады.')) {
       await window.lfaSupabase.auth.signOut();
+      authIdentifier.disabled = false;
       await updateAccountUI(null);
     }
-  } else openAuthDialog();
+  } else {
+    authIdentifier.disabled = false;
+    setAuthMode('signin');
+    openAuthDialog();
+  }
 }
 document.getElementById('accountOpenBtn').addEventListener('click',handleAccountButton);
-document.getElementById('authCloseBtn').addEventListener('click',closeAuthDialog);
-document.getElementById('authSignInTab').addEventListener('click',()=>setAuthMode('signin'));
-document.getElementById('authSignUpTab').addEventListener('click',()=>setAuthMode('signup'));
-document.getElementById('authSubmitBtn').addEventListener('click',handleAuthSubmit);
-document.getElementById('authVerifyOtpBtn').addEventListener('click',verifyPhoneOtp);
-authMethod.addEventListener('change',updateAuthMethod);
+document.getElementById('authCloseBtn').addEventListener('click',()=>{ authIdentifier.disabled=false; closeAuthDialog(); });
+document.getElementById('authSignInTab').addEventListener('click',()=>{authIdentifier.disabled=false;setAuthMode('signin');});
+document.getElementById('authSignUpTab').addEventListener('click',()=>{authIdentifier.disabled=false;setAuthMode('signup');});
+authSubmitBtn.addEventListener('click',handleAuthSubmit);
+authVerifyOtpBtn.addEventListener('click',verifyCurrentOtp);
 document.getElementById('saveProjectBtn').addEventListener('click',saveCurrentProject);
 document.getElementById('refreshHistoryBtn').addEventListener('click',refreshWorkspace);
-authOverlay.addEventListener('click',event=>{if(event.target===authOverlay)closeAuthDialog();});
-updateAuthMethod();
+authOverlay.addEventListener('click',event=>{if(event.target===authOverlay){authIdentifier.disabled=false;closeAuthDialog();}});
 setAuthMode('signin');
+
 if (location.hash === '#studio') {
   history.replaceState(null, '', location.pathname + location.search);
   setTimeout(() => { openAuthDialog(); showAuthMessage('3D студияға кіру үшін аккаунтқа кіріңіз.'); }, 0);
@@ -1375,11 +1451,17 @@ if (location.hash === '#studio') {
 if (window.lfaSupabase) {
   window.lfaSupabase.auth.getSession().then(async ({data:{session}})=>{
     await updateAccountUI(session?.user || null);
-    if (session) await refreshWorkspace();
+    if (session) {
+      const verifiedPhone = await getVerifiedPhone(session.user.id).catch(()=>null);
+      if (verifiedPhone) await refreshWorkspace();
+    }
   });
   window.lfaSupabase.auth.onAuthStateChange((_event,session)=>{
     updateAccountUI(session?.user || null);
-    if (session) setTimeout(refreshWorkspace,0);
+    if (session) setTimeout(async()=>{
+      const verifiedPhone = await getVerifiedPhone(session.user.id).catch(()=>null);
+      if (verifiedPhone) await refreshWorkspace();
+    },0);
   });
 } else {
   updateAccountUI(null);
