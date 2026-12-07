@@ -379,38 +379,62 @@ class Handler(SimpleHTTPRequestHandler):
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{GEMINI_MODEL}:generateContent"
             )
-            gemini_request = Request(
-                gemini_url,
-                data=json.dumps(gemini_payload, ensure_ascii=False).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": api_key
-                },
-                method="POST"
-            )
-            try:
-                with urlopen(gemini_request, timeout=60) as gemini_response:
-                    result = json.loads(gemini_response.read().decode("utf-8"))
-            except HTTPError as exc:
-                # Do not expose the API key, request URL, or raw provider response.
-                if exc.code in (400, 404):
-                    return self.send_json(502, {
-                        "error": "Gemini СЃТ±СЂР°СѓС‹РЅ РѕСЂС‹РЅРґР°РјР°РґС‹. РњРѕРґРµР»СЊ Р°С‚Р°СѓС‹РЅ РЅРµРјРµСЃРµ СЃТ±СЂР°Сѓ С„РѕСЂРјР°С‚С‹РЅ С‚РµРєСЃРµСЂСѓ Т›Р°Р¶РµС‚."
-                    })
-                if exc.code in (401, 403):
-                    return self.send_json(502, {
-                        "error": "Gemini API РєС–Р»С‚С– Р¶Р°СЂР°РјСЃС‹Р· РЅРµРјРµСЃРµ API-Т“Р° СЂТ±Т›СЃР°С‚ Р±РµСЂС–Р»РјРµРіРµРЅ. Render Environment Р±У©Р»С–РјС–РЅ С‚РµРєСЃРµСЂС–ТЈС–Р·."
-                    })
-                if exc.code == 429:
-                    return self.send_json(429, {
-                        "error": "Gemini С‚РµРіС–РЅ РєРІРѕС‚Р°СЃС‹РЅС‹ТЈ РЅРµРјРµСЃРµ СЃТ±СЂР°Сѓ Р»РёРјРёС‚С–РЅС–ТЈ С€РµРіС–РЅРµ Р¶РµС‚С‚С–. Р‘С–СЂР°Р·РґР°РЅ РєРµР№С–РЅ Т›Р°Р№С‚Р°Р»Р°Рї РєУ©СЂС–ТЈС–Р·."
-                    })
-                return self.send_json(502, {
-                    "error": f"Gemini API Т›Р°С‚РµСЃС– ({exc.code}). Render Logs Р±У©Р»С–РјС–РЅ С‚РµРєСЃРµСЂС–ТЈС–Р·."
-                })
-            except (URLError, TimeoutError):
-                return self.send_json(502, {
-                    "error": "Gemini СЃРµСЂРІРµСЂС–РЅРµ Т›РѕСЃС‹Р»Сѓ СѓР°Т›С‹С‚С‹ Р°СЏТ›С‚Р°Р»РґС‹. ТљР°Р№С‚Р°Р»Р°Рї РєУ©СЂС–ТЈС–Р·."
+            result = None
+            last_provider_error = None
+
+            # Gemini may briefly return 500/502/503/504 while its service is busy.
+            # Retry transient failures without changing authentication or login flows.
+            for attempt in range(3):
+                gemini_request = Request(
+                    gemini_url,
+                    data=json.dumps(gemini_payload, ensure_ascii=False).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": api_key
+                    },
+                    method="POST"
+                )
+                try:
+                    with urlopen(gemini_request, timeout=60) as gemini_response:
+                        result = json.loads(gemini_response.read().decode("utf-8"))
+                    last_provider_error = None
+                    break
+                except HTTPError as exc:
+                    last_provider_error = exc
+                    # Invalid request/model and invalid key are not transient.
+                    if exc.code in (400, 401, 403, 404):
+                        if exc.code == 400 or exc.code == 404:
+                            return self.send_json(502, {
+                                "error": "Gemini сұрауын орындамады. Модель атауын және сұрау форматын тексеріңіз."
+                            })
+                        return self.send_json(502, {
+                            "error": "Gemini API кілті жарамсыз немесе API-ға рұқсат берілмеген. Render Environment бөлімін тексеріңіз."
+                        })
+                    if exc.code == 429:
+                        return self.send_json(429, {
+                            "error": "Gemini API сұрау/тегін квота шегіне жетті. Квота қалпына келген соң қайталап көріңіз."
+                        })
+                    if exc.code not in (500, 502, 503, 504) or attempt == 2:
+                        if exc.code in (500, 502, 503, 504):
+                            return self.send_json(503, {
+                                "error": "Gemini сервері уақытша бос емес (HTTP 503/5xx). Бір минуттан кейін қайта көріңіз."
+                            })
+                        return self.send_json(502, {
+                            "error": f"Gemini API қатесі ({exc.code}). Render Logs бөлімін тексеріңіз."
+                        })
+                    time.sleep(1 + attempt)
+                except (URLError, TimeoutError) as exc:
+                    last_provider_error = exc
+                    if attempt == 2:
+                        return self.send_json(503, {
+                            "error": "Gemini серверіне қосылу уақыты аяқталды. Біраздан кейін қайталап көріңіз."
+                        })
+                    time.sleep(1 + attempt)
+
+            if result is None:
+                print(f"Gemini request failed: {type(last_provider_error).__name__ if last_provider_error else 'UnknownError'}")
+                return self.send_json(503, {
+                    "error": "Gemini серверінен жауап алынбады. Біраздан кейін қайталап көріңіз."
                 })
 
             candidates = result.get("candidates") or []
