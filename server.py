@@ -45,6 +45,8 @@ def _rate_limited(ip):
 
 # Telegram phone verification. Pending challenges are short-lived and held only in memory.
 _TELEGRAM_PENDING = {}
+_STARTED_AT = time.time()
+_TELEGRAM_LAST_ERROR = ""
 _TELEGRAM_LOCK = threading.Lock()
 _TELEGRAM_OFFSET = 0
 _TELEGRAM_THREAD_STARTED = False
@@ -145,7 +147,12 @@ def _telegram_poll_loop():
                     _telegram_send(chat_id, "Сайттағы тіркелуді жалғастыру үшін сайттан Telegram сілтемесін ашыңыз.")
         except Exception as exc:
             # Do not print bot token or request URLs; retry after a short pause.
-            print(f"Telegram polling error: {type(exc).__name__}")
+            global _TELEGRAM_LAST_ERROR
+            code = getattr(exc, "code", None)
+            _TELEGRAM_LAST_ERROR = f"{type(exc).__name__}" + (f" HTTP {code}" if code else "")
+            print(f"Telegram polling error: {_TELEGRAM_LAST_ERROR}")
+            if code == 409:
+                print("Telegram 409: бір токенмен басқа бағдарлама да getUpdates жасап жатыр (Colab/компьютер/екінші Render).")
             time.sleep(5)
 
 
@@ -432,6 +439,7 @@ class Handler(SimpleHTTPRequestHandler):
                 item = _TELEGRAM_PENDING.get(request_id)
                 if not item or item["expires"] <= time.time():
                     _TELEGRAM_PENDING.pop(request_id, None)
+                    print(f"Telegram verify: сұрау жоқ немесе мерзімі өтті. pending={len(_TELEGRAM_PENDING)}, uptime={int(time.time() - _STARTED_AT)}s")
                     return self.send_json(400, {"error": "Кодтың уақыты аяқталды. Қайта бастаңыз."})
                 if not item.get("code_sent") or not item.get("code_hash"):
                     return self.send_json(409, {"error": "Алдымен Telegram-да телефон нөміріңізді бөлісіңіз."})
@@ -526,6 +534,10 @@ class Handler(SimpleHTTPRequestHandler):
                 "ai_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
                 "auth_configured": bool(os.environ.get("SUPABASE_URL", "").strip() and os.environ.get("SUPABASE_ANON_KEY", "").strip()),
                 "telegram_configured": bool(_telegram_token() and os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()),
+                "uptime_seconds": int(time.time() - _STARTED_AT),
+                "telegram_pending": len(_TELEGRAM_PENDING),
+                "telegram_polling_started": _TELEGRAM_THREAD_STARTED,
+                "telegram_last_error": _TELEGRAM_LAST_ERROR,
                 "ai_model": AI_MODEL
             })
 
