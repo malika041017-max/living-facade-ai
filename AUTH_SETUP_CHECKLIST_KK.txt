@@ -1,15 +1,27 @@
-LIVING FACADE AI — іске қосу реті
-[ ] Supabase жобасын жасау
-[ ] Project URL және publishable/anon key алу
-[ ] supabase-config.js файлын толтыру
-[ ] supabase_schema.sql кодын Supabase SQL Editor-де орындау
-[ ] Supabase Auth Email provider баптау
-[ ] Телефон керек болса SMS provider баптау
-[ ] Render Environment: OPENAI_API_KEY
-[ ] Render Environment: OPENAI_MODEL
-[ ] Render Environment: SUPABASE_URL
-[ ] Render Environment: SUPABASE_ANON_KEY
-[ ] GitHub main тармағына жаңа файлдарды commit ету
-[ ] Render Deploy аяқталуын күту
-[ ] /api/health: ai_configured=true және auth_configured=true
-[ ] Тіркелу, кіру, жоба сақтау, шығу/қайта кіру тесті
+LIVING FACADE AI — AUTH SETUP CHECKLIST
+
+[ ] Supabase Project URL and publishable/anon key are set in supabase-config.js.
+[ ] The same SUPABASE_URL and SUPABASE_ANON_KEY are set in Render Environment.
+[ ] SUPABASE_SERVICE_ROLE_KEY is set ONLY in Render Environment.
+[ ] TELEGRAM_BOT_TOKEN is set ONLY in Render Environment.
+[ ] TELEGRAM_BOT_USERNAME is set in Render Environment (without @).
+[ ] OPENAI_API_KEY is set ONLY in Render Environment.
+[ ] OPENAI_MODEL is set to a model enabled for the OpenAI API project.
+[ ] Run supabase_schema.sql once in Supabase SQL Editor.
+[ ] Supabase Authentication -> Providers -> Email is enabled.
+[ ] Enable email confirmations.
+[ ] In Confirm signup email template, display {{ .Token }} as a six-digit code.
+[ ] Configure SMTP/email delivery for production; default test mail limits may apply.
+[ ] Add the Render domain to Supabase URL Configuration -> Site URL and Redirect URLs.
+[ ] Render Build Command: pip install -r requirements.txt
+[ ] Render Start Command: python server.py
+[ ] Render Health Check Path: /api/health
+[ ] Use ONE active Render instance because Telegram uses getUpdates polling.
+[ ] Remove any existing Telegram webhook if getUpdates polling is used.
+[ ] Test /api/health after deployment.
+[ ] Test email signup + email OTP + email/password login.
+[ ] Test phone signup + Telegram contact + Telegram OTP + password.
+[ ] Test phone login + Telegram contact + Telegram OTP + password.
+[ ] Test that each account can only see its own projects.
+
+Never put service_role, Telegram bot token, or OpenAI API key in GitHub or browser files.

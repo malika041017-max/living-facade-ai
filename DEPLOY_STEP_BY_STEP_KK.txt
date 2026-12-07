@@ -1,0 +1,15 @@
+LIVING FACADE AI — GitHub және Render орнату
+
+1) GitHub репозиторийін ашып, алдымен ZIP/clone backup жасаңыз.
+2) Осы жинақтан index.html, server.py, supabase-config.js, requirements.txt, render.yaml, supabase_schema.sql және blender_import.py файлдарын репозиторийдің ROOT қалтасына салыңыз.
+3) supabase-config.js файлын ашып, PASTE_SUPABASE_PUBLISHABLE_OR_ANON_KEY_HERE орнына Supabase publishable/anon key қойыңыз. Бұл public key, service_role емес.
+4) Supabase SQL Editor ішінде supabase_schema.sql толық орындаңыз.
+5) Supabase Auth -> Email қосыңыз, email confirmation қосыңыз, Confirm signup шаблонында {{ .Token }} көрсетіңіз. SMTP баптаңыз.
+6) Render сервисінің Environment бөлімінде README_KK.md ішіндегі барлық айнымалыларды енгізіңіз. Құпия кілттерді ешқашан GitHub-қа салмаңыз.
+7) Render Settings: Build Command = pip install -r requirements.txt; Start Command = python server.py; Health Check Path = /api/health.
+8) Render-де бір ғана instance қолданыңыз (Telegram getUpdates polling үшін).
+9) GitHub main тармағына commit/push жасаңыз. Render Deploy аяқталғанын күтіңіз.
+10) https://СІЗДІҢ-ДОМЕНІҢІЗ/api/health ашып тексеріңіз.
+11) Email тіркелу/OTP/кіруді және телефон Telegram растау/кіруді бөлек тексеріңіз.
+
+Ескерту: телефонмен кіруде де Telegram кодынан бөлек Supabase аккаунтына орнатылған құпиясөз керек. Email-мен кіруде email + құпиясөз; жаңа тіркелгенде email-ге келген 6 таңбалы код керек.

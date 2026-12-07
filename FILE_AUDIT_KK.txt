@@ -1,0 +1,24 @@
+LIVING FACADE AI — файлдарды салыстыру нәтижесі
+
+ҚАЛДЫРУ / ЖАҢАРТЫЛҒАН НЕГІЗГІ ФАЙЛДАР:
+- index.html — негізгі интерфейс және 3D студия; бастапқы нұсқа сақталып, кіру қақпасы мен телефон auth ағыны түзетілді.
+- server.py — негізгі Render сервері; екінші сервердегі ауа райы мүмкіндігі осы серверде бар, Telegram phone signup/login және /api/ai/feature толықтырылды.
+- supabase-config.js — тек Supabase URL және браузерге арналған publishable key.
+- supabase_schema.sql — біріккен және иелікке негізделген RLS схемасы.
+- requirements.txt — OpenAI SDK тәуелділігі.
+- render.yaml — негізгі Render конфигурациясы.
+- blender_import.py — Blender OBJ импорт көмекшісі.
+- .env.example — құпия мәндерсіз үлгі.
+- README_KK.md, AUTH_SETUP_CHECKLIST_KK.txt, DEPLOY_STEP_BY_STEP_KK.txt — орнату нұсқаулары.
+
+РЕПОЗИТОРИЙДЕН ӨШІРУГЕ БОЛАТЫН ЕСКІ КӨШІРМЕЛЕР (BACKUP ЖАСАҒАННАН КЕЙІН):
+- requirements[1].txt — тек түсініктеме жолы бар; Render пайдаланатын requirements.txt емес.
+- render[1].yaml — қысқа ескі конфигурация; керекті autoDeploy/plan/healthCheck/envVars мәндері render.yaml ішіне біріктірілді.
+- server[1](1).py — ескі жергілікті ауа райы сервері; негізгі server.py ауа райы endpoint-ін де қамтиды.
+- supabase-schema(2).sql — Telegram claim міндеттейтін нұсқа; email арқылы кіретін пайдаланушыларға workspace-ті жауып тастауы мүмкін.
+- ескі supabase_schema.sql — permissive owner-only саясаттарының ескі нұсқасы; жаңа біріккен файлмен алмастырылады.
+
+ЕСКЕРТУ:
+- `render.yaml` файлындағы service envVars ішінде sync:false деп белгіленген мәндерді Render Dashboard-та өзіңіз толтырасыз.
+- GitHub-тағы ескі файлдарды бірден жоймай, алдымен backup жасап, содан кейін осы жинақпен алмастырыңыз.
+- Supabase `service_role` кілті, Telegram bot token және OpenAI API key тек Render Environment ішінде сақталуы тиіс.
