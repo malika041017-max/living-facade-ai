@@ -447,13 +447,23 @@ class Handler(SimpleHTTPRequestHandler):
             try:
                 with urlopen(req, timeout=20) as response:
                     updated = json.loads(response.read().decode("utf-8"))
-                if (not isinstance(updated, dict) or updated.get("id") != user_id
-                        or updated.get("phone") != phone
-                        or (updated.get("app_metadata") or {}).get("phone_verified_via") != "telegram"):
+                updated_meta = updated.get("app_metadata") or {} if isinstance(updated, dict) else {}
+                id_match = isinstance(updated, dict) and updated.get("id") == user_id
+                phone_match = isinstance(updated, dict) and updated.get("phone") == phone
+                metadata_match = updated_meta.get("phone_verified_via") == "telegram"
+                if not (id_match and phone_match and metadata_match):
+                    # Log only boolean diagnostics; never log email, phone, tokens, or codes.
+                    print("Supabase Admin update verification mismatch:", {
+                        "id_match": bool(id_match),
+                        "phone_match": bool(phone_match),
+                        "phone_present": bool(isinstance(updated, dict) and updated.get("phone")),
+                        "telegram_metadata_match": bool(metadata_match),
+                        "response_is_object": isinstance(updated, dict)
+                    })
                     with _TELEGRAM_LOCK:
                         if request_id in _TELEGRAM_PENDING:
                             _TELEGRAM_PENDING[request_id]["verifying"] = False
-                    return self.send_json(502, {"error": "Supabase телефон растауын күткендей сақтаған жоқ. Қайта көріңіз."})
+                    return self.send_json(502, {"error": "Supabase телефонды немесе Telegram растау белгісін сақтамады. Render Logs бөлімінен техникалық себебін тексеру керек."})
             except HTTPError as exc:
                 body = exc.read().decode("utf-8", "replace").lower()
                 print(f"Supabase user phone update failed: HTTP {exc.code}")
