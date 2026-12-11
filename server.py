@@ -114,16 +114,16 @@ def _telegram_poll_loop():
                             item["telegram_user_id"] = (message.get("from") or {}).get("id")
                     if item and item["expires"] > time.time():
                         _telegram_send(chat_id,
-                            "LIVING FACADE AI: С‚РµР»РµС„РѕРЅ РЅУ©РјС–СЂС–ТЈС–Р·РґС– СЂР°СЃС‚Р°Сѓ ТЇС€С–РЅ С‚У©РјРµРЅРґРµРіС– Р±Р°С‚С‹СЂРјР°РЅС‹ Р±Р°СЃС‹ТЈС‹Р·. РќУ©РјС–СЂ СЃР°Р№С‚С‚Р° РµРЅРіС–Р·РіРµРЅ РЅУ©РјС–СЂРјРµРЅ Р±С–СЂРґРµР№ Р±РѕР»СѓС‹ РєРµСЂРµРє.",
-                            {"keyboard": [[{"text": "РўРµР»РµС„РѕРЅ РЅУ©РјС–СЂС–РјРґС– Р±У©Р»С–СЃСѓ", "request_contact": True}]], "resize_keyboard": True, "one_time_keyboard": True})
+                            "LIVING FACADE AI: Телефон нөміріңізді растау үшін төмендегі батырманы басыңыз. Нөмір сайтта енгізген нөмірмен бірдей болуы керек.",
+                            {"keyboard": [[{"text": "Телефон нөмірімді бөлісу", "request_contact": True}]], "resize_keyboard": True, "one_time_keyboard": True})
                     else:
-                        _telegram_send(chat_id, "РЎР°Р№С‚С‚Р°Т“С‹ СЂР°СЃС‚Р°Сѓ СЃТ±СЂР°СѓС‹ С‚Р°Р±С‹Р»РјР°РґС‹ РЅРµРјРµСЃРµ СѓР°Т›С‹С‚С‹ Р°СЏТ›С‚Р°Р»РґС‹. РЎР°Р№С‚С‚Р°РЅ Т›Р°Р№С‚Р° Р±Р°СЃС‚Р°ТЈС‹Р·.")
+                        _telegram_send(chat_id, "Сайттағы растау сұрауы табылмады немесе уақыты аяқталды. Сайттан қайта бастаңыз.")
                 elif contact:
                     phone = _normalize_phone(contact.get("phone_number"))
                     owner_id = contact.get("user_id")
                     sender_id = (message.get("from") or {}).get("id")
                     if owner_id and sender_id and owner_id != sender_id:
-                        _telegram_send(chat_id, "УЁС‚С–РЅРµРјС–Р·, У©Р· С‚РµР»РµС„РѕРЅС‹ТЈС‹Р·РґС‹ Р±У©Р»С–СЃС–ТЈС–Р·.")
+                        _telegram_send(chat_id, "Өтінеміз, өз телефоныңызды бөлісіңіз.")
                         continue
                     with _TELEGRAM_LOCK:
                         matches = [(key, val) for key, val in _TELEGRAM_PENDING.items()
@@ -137,15 +137,15 @@ def _telegram_poll_loop():
                             item["code_sent"] = True
                             item["verified"] = False
                     if not item:
-                        _telegram_send(chat_id, "Р‘РµР»СЃРµРЅРґС– СЂР°СЃС‚Р°Сѓ СЃТ±СЂР°СѓС‹ Р¶РѕТ›. РЎР°Р№С‚С‚Р°РЅ Т›Р°Р№С‚Р° Р±Р°СЃС‚Р°ТЈС‹Р·.")
+                        _telegram_send(chat_id, "Белсенді растау сұрауы жоқ. Сайттан қайта бастаңыз.")
                     elif phone != item["phone"]:
-                        _telegram_send(chat_id, "Р‘Т±Р» РЅУ©РјС–СЂ СЃР°Р№С‚С‚Р° РµРЅРіС–Р·С–Р»РіРµРЅ РЅУ©РјС–СЂРјРµРЅ СЃУ™Р№РєРµСЃ РµРјРµСЃ. РЎР°Р№С‚С‚Р°Т“С‹ РЅУ©РјС–СЂРґС– С‚РµРєСЃРµСЂС–ТЈС–Р·.")
+                        _telegram_send(chat_id, "Бұл нөмір сайтта енгізілген нөмірмен сәйкес емес. Сайттағы нөмірді тексеріңіз.")
                     else:
-                        _telegram_send(chat_id, f"LIVING FACADE AI СЂР°СЃС‚Р°Сѓ РєРѕРґС‹: {code}\nРљРѕРґ 10 РјРёРЅСѓС‚ Р¶Р°СЂР°РјРґС‹.", {"remove_keyboard": True})
+                        _telegram_send(chat_id, f"LIVING FACADE AI растау коды: {code}\nКод 10 минут жарамды.", {"remove_keyboard": True})
                 elif text == "/cancel":
-                    _telegram_send(chat_id, "Р Р°СЃС‚Р°Сѓ С‚РѕТ›С‚Р°С‚С‹Р»РґС‹.", {"remove_keyboard": True})
+                    _telegram_send(chat_id, "Растау тоқтатылды.", {"remove_keyboard": True})
                 else:
-                    _telegram_send(chat_id, "РЎР°Р№С‚С‚Р°Т“С‹ С‚С–СЂРєРµР»СѓРґС– Р¶Р°Р»Т“Р°СЃС‚С‹СЂСѓ ТЇС€С–РЅ СЃР°Р№С‚С‚Р°РЅ Telegram СЃС–Р»С‚РµРјРµСЃС–РЅ Р°С€С‹ТЈС‹Р·.")
+                    _telegram_send(chat_id, "Сайттағы тіркелуді жалғастыру үшін сайттан Telegram сілтемесін ашыңыз.")
         except Exception as exc:
             # Do not print bot token or request URLs; retry after a short pause.
             _TELEGRAM_LAST_ERROR = type(exc).__name__
